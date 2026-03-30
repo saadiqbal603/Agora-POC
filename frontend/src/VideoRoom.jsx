@@ -261,7 +261,7 @@ export default function VideoRoom({ channel, username, uid, token, onLeave }) {
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.error || 'start-recording failed')
-      setRecSession(data.sessions) // array of { resourceId, sid, recorderUid, targetUid, label }
+      setRecSession(data.session) // { resourceId, sid, recorderUid, label }
       setRecState('recording')
       setRecFiles(null)
     } catch (err) {
@@ -278,7 +278,7 @@ export default function VideoRoom({ channel, username, uid, token, onLeave }) {
       const resp = await apiFetch(`/stop-recording`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel, sessions: recSession }),
+        body: JSON.stringify({ channel, session: recSession }),
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.error || 'stop-recording failed')

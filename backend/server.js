@@ -116,9 +116,8 @@ app.get('/get-token', (req, res) => {
  *   ...
  * ]
  *
- * Starts ONE mix-mode recording per target UID.
- * Each recording subscribes ONLY to that UID's audio+video
- * → produces one combined .mp4 per user/stream.
+ * Starts ONE composite (mix) recording that subscribes to ALL target UIDs.
+ * All users are mixed onto a single canvas → one .m3u8 output file.
  */
 app.post('/start-recording', async (req, res) => {
   const { channel, targets } = req.body
@@ -126,14 +125,12 @@ app.post('/start-recording', async (req, res) => {
   if (!targets?.length) return res.status(400).json({ error: 'targets array is required' })
 
   const storageRegion = AWS_REGION_MAP[AWS_REGION] ?? 0
+  const allUids = targets.map(t => String(t.uid))
+  const recUid = String(recorderUid())
 
-  // Start one recording per target in parallel
-  async function startOne({ uid: targetUid, label }) {
-    const recUid = String(recorderUid())
-    const targetStr = String(targetUid)
-
+  try {
     // 1. Acquire resource
-    console.log(`[recording] acquire for ${label} (target UID ${targetStr}), recorder UID: ${recUid}`)
+    console.log(`[recording] acquire composite for channel ${channel}, recorder UID: ${recUid}`)
     const acquireResp = await axios.post(
       `${AGORA_API}/acquire`,
       { cname: channel, uid: recUid, clientRequest: { resourceExpiredHour: 24, scene: 0 } },
@@ -144,7 +141,7 @@ app.post('/start-recording', async (req, res) => {
     // 2. Token for the recorder bot
     const recToken = buildToken(channel, parseInt(recUid, 10), RtcRole.SUBSCRIBER)
 
-    // 3. Start mix-mode recording subscribed ONLY to this target UID
+    // 3. Start composite recording — vertical layout with screen share as large view
     const startResp = await axios.post(
       `${AGORA_API}/resourceid/${resourceId}/mode/mix/start`,
       {
@@ -157,15 +154,16 @@ app.post('/start-recording', async (req, res) => {
             streamTypes: 2,                          // audio + video
             channelType: 0,                          // RTC
             videoStreamType: 0,                      // high quality
-            avFileType: ['hls', 'mp4'],              // HLS segments + single combined .mp4
-            subscribeAudioUids: [targetStr],          // ONLY this UID's audio
-            subscribeVideoUids: [targetStr],          // ONLY this UID's video
+            avFileType: ['hls', 'mp4'],              // M3U8 + TS segments AND a single .mp4
+            subscribeAudioUids: allUids,             // all target UIDs' audio
+            subscribeVideoUids: allUids,             // all target UIDs' video
+            subscribeUidGroup: 0,
             transcodingConfig: {
-              width: 1280,
-              height: 720,
+              width: 1920,
+              height: 1080,
               bitrate: 2000,
               fps: 30,
-              mixedVideoLayout: 0,                   // single user → float works fine
+              mixedVideoLayout: 1,                   // best fit: auto grid based on user count
               backgroundColor: '#141414',
             },
           },
@@ -175,7 +173,7 @@ app.post('/start-recording', async (req, res) => {
             bucket: AWS_BUCKET_NAME,
             accessKey: AWS_ACCESS_KEY_ID,
             secretKey: AWS_SECRET_ACCESS_KEY,
-            fileNamePrefix: ['agora-recordings', channel, label],
+            fileNamePrefix: ['agora-recordings', channel, 'composite'],
           },
         },
       },
@@ -183,14 +181,9 @@ app.post('/start-recording', async (req, res) => {
     )
 
     const { sid } = startResp.data
-    console.log(`[recording] started ${label} — sid: ${sid}`)
-    return { resourceId, sid, recorderUid: recUid, targetUid, label }
-  }
-
-  try {
-    const sessions = await Promise.all(targets.map(startOne))
-    console.log(`[recording] all ${sessions.length} recordings started`)
-    res.json({ sessions, status: 'recording' })
+    const session = { resourceId, sid, recorderUid: recUid, label: 'composite' }
+    console.log(`[recording] started composite — sid: ${sid}`)
+    res.json({ session, status: 'recording' })
   } catch (err) {
     const detail = err.response?.data || err.message
     console.error('[start-recording]', detail)
@@ -200,38 +193,29 @@ app.post('/start-recording', async (req, res) => {
 
 /**
  * POST /stop-recording
- * Body: { channel, sessions }
+ * Body: { channel, session }
  *
- * sessions = [{ resourceId, sid, recorderUid, targetUid, label }, ...]
- * Stops all recordings and returns file lists.
+ * session = { resourceId, sid, recorderUid, label }
+ * Stops the composite recording and returns file list.
  */
 app.post('/stop-recording', async (req, res) => {
-  const { channel, sessions } = req.body
-  if (!sessions?.length) return res.status(400).json({ error: 'sessions array is required' })
+  const { channel, session } = req.body
+  if (!session) return res.status(400).json({ error: 'session object is required' })
 
-  async function stopOne(session) {
-    console.log(`[recording] stop ${session.label} — sid: ${session.sid}`)
+  try {
+    console.log(`[recording] stop composite — sid: ${session.sid}`)
     const stopResp = await axios.post(
       `${AGORA_API}/resourceid/${session.resourceId}/sid/${session.sid}/mode/mix/stop`,
       { cname: channel, uid: session.recorderUid, clientRequest: {} },
       { headers: agoraHeaders() },
     )
     const { serverResponse } = stopResp.data
-    return {
-      label: session.label,
-      targetUid: session.targetUid,
-      fileList: serverResponse?.fileList || [],
-      uploadingStatus: serverResponse?.uploadingStatus,
-    }
-  }
-
-  try {
-    const results = await Promise.all(sessions.map(stopOne))
-    console.log(`[recording] all ${results.length} recordings stopped`)
+    console.log('[recording] composite stopped')
     res.json({
       status: 'stopped',
-      results,
-      s3Path: `s3://${AWS_BUCKET_NAME}/agora-recordings/${channel}/`,
+      fileList: serverResponse?.fileList || [],
+      uploadingStatus: serverResponse?.uploadingStatus,
+      s3Path: `s3://${AWS_BUCKET_NAME}/agora-recordings/${channel}/composite/`,
     })
   } catch (err) {
     const detail = err.response?.data || err.message

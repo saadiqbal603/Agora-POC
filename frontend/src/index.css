@@ -255,13 +255,19 @@ body {
   border: 1px solid var(--border);
 }
 .local-tile  { border-color: var(--primary); }
-.screen-tile { border-color: #7c3aed; }   /* purple border for screen share tiles */
+.screen-tile { border-color: #7c3aed}   /* purple border, span full width */
 
 .video-player { width: 100%; height: 100%; }
 .video-player video {
   width: 100% !important;
   height: 100% !important;
   object-fit: cover;
+}
+
+/* Screen share tiles: show full content without cropping */
+.screen-tile .video-player video {
+  object-fit: contain !important;
+  background: #000;
 }
 
 .no-video {
